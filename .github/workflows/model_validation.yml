@@ -1,0 +1,116 @@
+# =============================================================================
+# Model Validation Pipeline
+# DDM501 - Lab 3: Testing & CI/CD
+#
+# Validates model integrity when model files or training scripts change
+# =============================================================================
+
+name: Model Validation
+
+# =============================================================================
+# Triggers: Run when model files or training scripts change
+# =============================================================================
+on:
+  push:
+    paths:
+      - 'models/**'
+      - 'scripts/**'
+      - 'app/model.py'
+    branches: [main, develop]
+  pull_request:
+    paths:
+      - 'models/**'
+      - 'scripts/**'
+      - 'app/model.py'
+    branches: [main]
+
+jobs:
+  # ===========================================================================
+  # Model Validation Job
+  # ===========================================================================
+  validate-model:
+    name: Validate Model
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v3
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('requirements*.txt') }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
+
+      - name: Train model
+        run: python scripts/train_model.py
+
+      - name: Validate model loads successfully
+        run: |
+          python -c "
+          from app.model import MovieRatingModel
+          model = MovieRatingModel()
+          assert model.is_loaded(), 'Model failed to load'
+          print('✅ Model loaded successfully')
+          "
+
+      - name: Validate basic predictions
+        run: |
+          python -c "
+          from app.model import MovieRatingModel
+          model = MovieRatingModel()
+
+          # Test basic prediction
+          pred = model.predict('196', '242')
+          assert 1.0 <= pred <= 5.0, f'Prediction {pred} out of range'
+          print(f'✅ Basic prediction: {pred}')
+
+          # Test batch prediction
+          pairs = [('196', '242'), ('186', '302'), ('22', '377')]
+          results = model.predict_batch(pairs)
+          assert len(results) == 3, f'Expected 3 results, got {len(results)}'
+          for r in results:
+              assert 1.0 <= r <= 5.0, f'Batch prediction {r} out of range'
+          print(f'✅ Batch predictions: {results}')
+          "
+
+      - name: Run model behavioral tests
+        run: pytest tests/model/ -v --tb=short
+
+      - name: Performance sanity check
+        run: |
+          python -c "
+          from app.model import MovieRatingModel
+
+          model = MovieRatingModel()
+          known_pairs = [
+              ('196', '242', 3.0),
+              ('186', '302', 3.0),
+              ('22', '377', 1.0),
+              ('244', '51', 2.0),
+              ('166', '346', 1.0),
+          ]
+
+          errors = []
+          for uid, mid, actual in known_pairs:
+              pred = model.predict(uid, mid)
+              error = abs(pred - actual)
+              errors.append(error)
+              print(f'  User {uid}, Movie {mid}: pred={pred:.2f}, actual={actual}, error={error:.2f}')
+
+          mae = sum(errors) / len(errors)
+          print(f'\n  MAE: {mae:.4f}')
+          assert mae < 1.0, f'MAE {mae:.4f} is too high (threshold: 1.0)'
+          print('✅ Performance sanity check passed')
+          "
